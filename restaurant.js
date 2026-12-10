@@ -390,7 +390,7 @@
           sans miel, sans salade fraiche
           + Steak supplementaire · + Cheddar
           Menu : Orangina 33 cl */
-  function listePlats(articles) {
+  function regrouper(articles) {
     /* Bug du 2026-10-17 : deux maxi tacos differents, et tous les
        supplements « (Maxi tacos) » allaient sous le PREMIER. Le site
        envoie maintenant un repere « num 1 », « num 2 » quand un meme plat
@@ -420,7 +420,11 @@
       plat.ajouts.push(l);
       l.rattachee = true;
     });
+    return lignes;
+  }
 
+  function listePlats(articles) {
+    var lignes = regrouper(articles);
     var arts = el('div', 'cmd-articles');
     lignes.forEach(function (l) {
       if (l.rattachee) return;
@@ -450,7 +454,7 @@
     return arts;
   }
 
-  var VERSION_ECRAN = '12';
+  var VERSION_ECRAN = '13';
   function verifierVersion() {
     fetch('version-comptoir.json?t=' + Date.now(), { cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : null; })
@@ -461,6 +465,76 @@
         if (!attend && !saisie) location.reload();
       })
       .catch(function () {});
+  }
+
+  /* ---------------- le ticket cuisine (2026-12-10) ----------------
+
+     Imprimante de Kassim : Epson TM-P20II (58 mm) reliee a l'iPad en
+     Bluetooth. Une page web ne parle pas Bluetooth sur iPad : on passe
+     par l'appli gratuite Epson « TM Print Assistant », qui recoit le
+     ticket en ePOS-Print XML par son adresse tmprintassistant:// et
+     l'envoie a l'imprimante choisie dans l'appli. Un appui par ticket,
+     depuis un clic (iOS refuse d'ouvrir une appli sans geste).
+
+     58 mm = 32 caracteres par ligne. Sans accents ni symboles : le jeu
+     de caracteres de l'imprimante n'est pas garanti, un « e » vaut
+     mieux qu'un « ? » sur un ticket de cuisine. */
+  var LARGEUR = 32;
+  function brut(s) {
+    return String(s == null ? '' : s).replace(/œ/g, 'oe').replace(/Œ/g, 'OE').replace(/æ/g, 'ae')
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .replace(/€/g, 'EUR').replace(/[’‘]/g, "'").replace(/[«»“”]/g, '"').replace(/[–—]/g, '-')
+      .replace(/×/g, 'x').replace(/·/g, '-').replace(/[^\x20-\x7E\n]/g, '');
+  }
+  function xml(s) { return brut(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+  function ligneTxt(s) { return '<text>' + xml(s) + '&#10;</text>'; }
+  function style(o) {
+    return '<text' + Object.keys(o).map(function (k) { return ' ' + k + '="' + o[k] + '"'; }).join('') + '/>';
+  }
+  var TRAIT = new Array(LARGEUR + 1).join('-');
+
+  function ticketXml(c) {
+    var x = [];
+    var heure = c.heure_confirmee || c.heure_demandee || '';
+    x.push(style({ align: 'center' }));
+    x.push(style({ dw: 'true', dh: 'true', em: 'true' }), ligneTxt(c.nom_client || 'Sans nom'));
+    x.push(style({ dw: 'false', dh: 'true', em: 'true' }), ligneTxt(heure ? 'Retrait ' + heure : 'Heure non precisee'));
+    x.push(style({ dw: 'false', dh: 'false', em: 'false' }), ligneTxt('Ref ' + String(c.id).slice(0, 8).toUpperCase() + ' - recue ' + heureDe(c.date_creation)));
+    x.push(style({ align: 'left' }), ligneTxt(TRAIT));
+    if (c.commentaire) {
+      x.push(style({ em: 'true' }), ligneTxt('MESSAGE : ' + c.commentaire), style({ em: 'false' }), ligneTxt(TRAIT));
+    }
+    regrouper(c.articles || []).forEach(function (l) {
+      if (l.rattachee) return;
+      x.push(style({ dh: 'true', em: 'true' }), ligneTxt(l.a.quantite + 'x ' + l.nom + (l.num ? ' (n' + l.num + ')' : '')), style({ dh: 'false', em: 'false' }));
+      if (l.options.length) x.push(ligneTxt('   ' + l.options.join(', ')));
+      l.ajouts.forEach(function (s) {
+        var qte = s.a.quantite !== l.a.quantite ? s.a.quantite + 'x ' : '';
+        var precision = s.options.slice(1).join(', ');
+        if (/^formule menu$/i.test(s.nom)) x.push(ligneTxt('   Menu ' + qte + (precision ? ': ' + precision : '')));
+        else x.push(ligneTxt('   + ' + qte + s.nom + (precision ? ' (' + precision + ')' : '')));
+      });
+      x.push('<feed line="1"/>');
+    });
+    x.push(ligneTxt(TRAIT));
+    x.push(style({ align: 'right', em: 'true' }), ligneTxt('Total ' + Number(c.total || 0).toFixed(2).replace('.', ',') + ' EUR'), style({ em: 'false' }));
+    x.push(style({ align: 'left' }));
+    if (c.telephone_client) x.push(ligneTxt('Tel ' + c.telephone_client));
+    x.push('<feed line="4"/>');
+    return '<epos-print xmlns="http://www.epson-pos.com/schemas/2011/03/epos-print">' + x.join('') + '</epos-print>';
+  }
+
+  function envoyerTicket(contenu) {
+    location.href = 'tmprintassistant://tmprintassistant.epson.com/print?ver=1&data-type=eposprintxml&error-dialog=yes&data='
+      + encodeURIComponent(contenu);
+  }
+  /* Un bouton « Imprimer » sur chaque commande, rien d'automatique
+     (Kassim, 2026-12-10). */
+  function boutonImprimer(c) {
+    var b = el('button', 'b', 'Imprimer');
+    b.type = 'button';
+    b.addEventListener('click', function () { envoyerTicket(ticketXml(c)); });
+    return b;
   }
 
   /* ---------------- les rubriques ---------------- */
@@ -616,6 +690,7 @@
       majStatut(c.id, 'refusee', non);
     });
     act.appendChild(non);
+    act.appendChild(boutonImprimer(c));
 
     bloc.appendChild(act);
     return bloc;
@@ -623,6 +698,8 @@
 
   function actions(c) {
     var act = el('div', 'cmd-actions');
+
+    if (c.statut === 'acceptee' || c.statut === 'prete') act.appendChild(boutonImprimer(c));
 
     if (c.statut === 'acceptee') {
       var pret = el('button', 'b b-ok', 'C’est prêt');
